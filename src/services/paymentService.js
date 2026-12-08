@@ -1,6 +1,18 @@
-import { apiFetch } from './api';
+const API_URL = import.meta.env.VITE_API_URL?.replace(/\/$/, '') || '';
 
 export async function createQrisSession(order) {
+  if (API_URL) {
+    const res = await fetch(`${API_URL}/api/payments/qris`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orderId: order.orderId, amount: order.total }),
+    });
+    if (!res.ok) throw new Error('Failed to create QRIS session');
+    return res.json();
+  }
+
+  // Fallback local simulation when VITE_API_URL is not set
+  await new Promise((resolve) => setTimeout(resolve, 400));
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
   return {
     transactionId: `TRX-${order.orderId}`,
@@ -8,25 +20,24 @@ export async function createQrisSession(order) {
     amount: order.total,
     merchantName: 'AGAM MUSTIKA COFFEE & EATERY',
     nmid: 'ID1020304050607',
-    status: order.paymentStatus || 'PENDING',
+    status: 'PENDING',
     expiresAt,
-    qrisReference: `00020101021226580016ID.CO.AGAMMUSTIKA.WWW0118936009140000000000520458125303360540${order.total}5802ID5912AGAM MUSTIKA6007JAKARTA6304`,
   };
 }
 
-export async function uploadPaymentProof(orderCode, file) {
-  const formData = new FormData();
-  formData.append('payment_proof', file);
-  return apiFetch(`/payments/${orderCode}/proof`, {
-    method: 'POST',
-    body: formData,
-  });
-}
-
 export async function verifyQrisPayment(transactionId) {
+  if (API_URL) {
+    const res = await fetch(
+      `${API_URL}/api/payments/${encodeURIComponent(transactionId)}/status`
+    );
+    if (!res.ok) throw new Error('Failed to verify payment');
+    return res.json();
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 350));
   return {
     transactionId,
-    status: 'WAITING_CONFIRMATION',
+    status: 'PAID',
     paidAt: new Date().toISOString(),
   };
 }

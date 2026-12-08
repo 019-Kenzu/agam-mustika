@@ -52,6 +52,43 @@ app.get('/api/health', async (_req, res) => {
   }
 });
 
+// Staff Auth (POST /api/auth/login & GET /api/auth/me)
+const DEFAULT_STAFF = [
+  { id: 1, username: 'admin', name: 'Admin Agam Mustika', role: 'admin', password: process.env.STAFF_PASSWORD || 'agammustika' },
+  { id: 2, username: 'kasir', name: 'Kasir Agam Mustika', role: 'cashier', password: process.env.STAFF_PASSWORD || 'agammustika' },
+  { id: 3, username: 'kitchen', name: 'Kitchen Agam Mustika', role: 'kitchen', password: process.env.STAFF_PASSWORD || 'agammustika' },
+  { id: 4, username: 'waiter', name: 'Waiter Agam Mustika', role: 'waiter', password: process.env.STAFF_PASSWORD || 'agammustika' },
+];
+
+app.post('/api/auth/login', async (req, res) => {
+  const { username, password } = req.body || {};
+  const matched = DEFAULT_STAFF.find(
+    (u) => u.username === String(username).trim().toLowerCase() && u.password === password
+  );
+
+  if (!matched) {
+    return res.status(401).json({ message: 'Invalid username or password' });
+  }
+
+  const user = { id: matched.id, username: matched.username, name: matched.name, role: matched.role };
+  const token = Buffer.from(JSON.stringify(user)).toString('base64');
+  res.json({ token, user });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (!token) {
+    return res.status(401).json({ message: 'Unauthorized' });
+  }
+  try {
+    const user = JSON.parse(Buffer.from(token, 'base64').toString('utf8'));
+    res.json({ user });
+  } catch {
+    res.status(401).json({ message: 'Invalid token' });
+  }
+});
+
 // Create new order
 app.post('/api/orders', async (req, res) => {
   const { tableNumber, items, subtotal, serviceFee, total } = req.body;
