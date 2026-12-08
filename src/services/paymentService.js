@@ -41,3 +41,26 @@ export async function verifyQrisPayment(transactionId) {
     paidAt: new Date().toISOString(),
   };
 }
+
+export async function uploadPaymentProof(orderId, file) {
+  if (API_URL) {
+    const formData = new FormData();
+    formData.append('proof', file);
+    const res = await fetch(
+      `${API_URL}/api/payments/${encodeURIComponent(orderId)}/proof`,
+      {
+        method: 'POST',
+        body: formData,
+      }
+    );
+    if (!res.ok) throw new Error('Failed to upload payment proof');
+    return res.json();
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  return {
+    orderId,
+    status: 'PROOF_UPLOADED',
+    uploadedAt: new Date().toISOString(),
+  };
+}
