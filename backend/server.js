@@ -1,0 +1,234 @@
+import cors from 'cors';
+import dotenv from 'dotenv';
+import express from 'express';
+import mysql from 'mysql2/promise';
+
+dotenv.config();
+
+const app = express();
+const PORT = process.env.PORT || 5000;
+
+app.use(
+  cors({
+    origin: process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : '*',
+  })
+);
+app.use(express.json());
+
+const pool = mysql.createPool({
+  host: process.env.DB_HOST,
+  port: Number(process.env.DB_PORT || 3306),
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME,
+  waitForConnections: true,
+  connectionLimit: 10,
+});
+
+const ORDER_STATUS_KEYS = [
+  'PAYMENT_SUCCESSFUL',
+  'ORDER_RECEIVED',
+  'PREPARING_ORDER',
+  'ORDER_READY',
+  'DELIVERING',
+  'COMPLETED',
+];
+
+function generateOrderId() {
+  const now = new Date();
+  const datePart = `${String(now.getFullYear()).slice(-2)}${String(
+    now.getMonth() + 1
+  ).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const randomPart = Math.random().toString(36).substring(2, 6).toUpperCase();
+  return `AM-${datePart}-${randomPart}`;
+}
+
+app.get('/api/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ status: 'ok', database: 'connected' });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// Create new order
+app.post('/api/orders', async (req, res) => {
+  const { tableNumber, items, subtotal, serviceFee, total } = req.body;
+  if (!tableNumber || !Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ message: 'Invalid order payload' });
+  }
+
+  const orderId = generateOrderId();
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    await conn.query(
+      `INSERT INTO orders (order_id, table_number, subtotal, service_fee, total, payment_method, payment_status, status_index)
+       VALUES (?, ?, ?, ?, ?, 'QRIS', 'PENDING', 0)`,
+      [orderId, tableNumber, subtotal, serviceFee, total]
+    );
+
+    for (const item of items) {
+      await conn.query(
+        `INSERT INTO order_items (order_id, product_id, product_name, price, quantity, selected_option, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          orderId,
+          item.id,
+          item.name,
+          item.price,
+          item.quantity,
+          item.selectedOption || null,
+          item.note || null,
+        ]
+      );
+    }
+
+    await conn.commit();
+    res.status(201).json({
+      orderId,
+      tableNumber,
+      createdAt: new Date().toISOString(),
+      items,
+      subtotal,
+      serviceFee,
+      total,
+      paymentMethod: 'QRIS',
+      paymentStatus: 'PENDING',
+      statusIndex: 0,
+      status: ORDER_STATUS_KEYS[0],
+    });
+  } catch (err) {
+    await conn.rollback();
+    res.status(500).json({ message: err.message });
+  } finally {
+    conn.release();
+  }
+});
+
+// Get order by ID
+app.get('/api/orders/:orderId', async (req, res) => {
+  const { orderId } = req.params;
+  try {
+    const [orderRows] = await pool.query('SELECT * FROM orders WHERE order_id = ?', [
+      orderId,
+    ]);
+    if (orderRows.length === 0) {
+      return res.status(404).json({ message: 'Order not found' });
+    }
+
+    const [itemRows] = await pool.query(
+      'SELECT * FROM order_items WHERE order_id = ?',
+      [orderId]
+    );
+
+    const row = orderRows[0];
+    res.json({
+      orderId: row.order_id,
+      tableNumber: row.table_number,
+      createdAt: row.created_at,
+      subtotal: row.subtotal,
+      serviceFee: row.service_fee,
+      total: row.total,
+      paymentMethod: row.payment_method,
+      paymentStatus: row.payment_status,
+      statusIndex: row.status_index,
+      status: ORDER_STATUS_KEYS[row.status_index] || ORDER_STATUS_KEYS[0],
+      items: itemRows.map((i) => ({
+        id: i.product_id,
+        name: i.product_name,
+        price: i.price,
+        quantity: i.quantity,
+        selectedOption: i.selected_option,
+        note: i.note,
+      })),
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Update order status / cashier payment approval
+app.patch('/api/orders/:orderId/status', async (req, res) => {
+  const { orderId } = req.params;
+  const { statusIndex, paymentStatus } = req.body;
+
+  try {
+    const clampedIndex = Math.max(
+      0,
+      Math.min(Number(statusIndex ?? 0), ORDER_STATUS_KEYS.length - 1)
+    );
+
+    await pool.query(
+      `UPDATE orders
+       SET status_index = ?, payment_status = COALESCE(?, payment_status)
+       WHERE order_id = ?`,
+      [clampedIndex, paymentStatus || null, orderId]
+    );
+
+    const [rows] = await pool.query('SELECT * FROM orders WHERE order_id = ?', [
+      orderId,
+    ]);
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Order not found' });
+    }
+
+    const row = rows[0];
+    res.json({
+      orderId: row.order_id,
+      tableNumber: row.table_number,
+      createdAt: row.created_at,
+      subtotal: row.subtotal,
+      serviceFee: row.service_fee,
+      total: row.total,
+      paymentMethod: row.payment_method,
+      paymentStatus: row.payment_status,
+      statusIndex: row.status_index,
+      status: ORDER_STATUS_KEYS[row.status_index] || ORDER_STATUS_KEYS[0],
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Create QRIS payment session
+app.post('/api/payments/qris', async (req, res) => {
+  const { orderId, amount } = req.body;
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  res.json({
+    transactionId: `TRX-${orderId}`,
+    orderId,
+    amount,
+    merchantName: 'AGAM MUSTIKA COFFEE & EATERY',
+    nmid: 'ID1020304050607',
+    status: 'PENDING',
+    expiresAt,
+  });
+});
+
+// Check QRIS payment status
+app.get('/api/payments/:transactionId/status', async (req, res) => {
+  const { transactionId } = req.params;
+  const orderId = transactionId.replace(/^TRX-/, '');
+  try {
+    const [rows] = await pool.query(
+      'SELECT payment_status FROM orders WHERE order_id = ?',
+      [orderId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'Order not found' });
+    }
+    res.json({
+      transactionId,
+      status: rows[0].payment_status,
+    });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Agam Mustika backend running on port ${PORT}`);
+});
