@@ -290,7 +290,8 @@ async function listOrders({ paymentStatus, orderStatus, orderId } = {}) {
         menu_name: i.product_name,
         price: i.price,
         quantity: i.quantity,
-        notes: [i.selected_option, i.note].filter(Boolean).join(' · ') || null,
+        notes: i.note || null,
+        option: i.selected_option || null,
       })),
   }));
 }

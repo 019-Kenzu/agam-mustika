@@ -133,6 +133,7 @@ export default function WaiterDashboard() {
                     {order.items?.map((item) => (
                       <li key={item.id} className="text-[#252923]">
                         {item.quantity}x {item.menu_name}
+                        {item.option && <span className="text-[#77766F]"> · {item.option}</span>}
                       </li>
                     ))}
                   </ul>

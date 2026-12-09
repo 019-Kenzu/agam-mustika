@@ -98,6 +98,9 @@ export default function KitchenDashboard() {
                     <li key={item.id} className="text-sm">
                       <div className="font-semibold text-[#252923]">
                         {item.quantity}x {item.menu_name}
+                        {item.option && (
+                          <span className="font-normal text-[#77766F]"> · {item.option}</span>
+                        )}
                       </div>
                       {item.notes && (
                         <p className="text-xs text-[#F04438] mt-0.5">
