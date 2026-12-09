@@ -78,7 +78,7 @@ export default function WaiterDashboard() {
       await apiFetch('/complaints', {
         method: 'POST',
         body: JSON.stringify({
-          order_id: Number(complaintOrderId),
+          order_id: complaintOrderId,
           complaint_message: complaintMessage.trim(),
         }),
       });
