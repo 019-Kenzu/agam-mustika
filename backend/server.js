@@ -16,14 +16,42 @@ app.use(
 app.use(express.json());
 
 const pool = mysql.createPool({
-  host: process.env.DB_HOST,
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
-  database: process.env.DB_NAME,
+  host: process.env.DB_HOST || process.env.MYSQLHOST,
+  port: Number(process.env.DB_PORT || process.env.MYSQLPORT || 3306),
+  user: process.env.DB_USER || process.env.MYSQLUSER,
+  password: process.env.DB_PASSWORD || process.env.MYSQLPASSWORD,
+  database: process.env.DB_NAME || process.env.MYSQLDATABASE,
   waitForConnections: true,
   connectionLimit: 10,
 });
+
+// Create the tables this API uses if they do not exist yet.
+async function ensureSchema() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS orders (
+    order_id VARCHAR(50) PRIMARY KEY,
+    table_number VARCHAR(50) NOT NULL,
+    subtotal DECIMAL(12, 2) NOT NULL DEFAULT 0,
+    service_fee DECIMAL(12, 2) NOT NULL DEFAULT 0,
+    total DECIMAL(12, 2) NOT NULL DEFAULT 0,
+    payment_method VARCHAR(30) NOT NULL DEFAULT 'QRIS',
+    payment_status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+    status_index INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  )`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS order_items (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    order_id VARCHAR(50) NOT NULL,
+    product_id VARCHAR(100),
+    product_name VARCHAR(150) NOT NULL,
+    price DECIMAL(12, 2) NOT NULL,
+    quantity INT NOT NULL,
+    selected_option VARCHAR(255),
+    note TEXT,
+    INDEX idx_order_items_order (order_id)
+  )`);
+}
+
+ensureSchema().catch((err) => console.error('Schema setup failed:', err.message));
 
 const ORDER_STATUS_KEYS = [
   'PAYMENT_SUCCESSFUL',
