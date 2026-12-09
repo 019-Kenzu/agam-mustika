@@ -22,6 +22,14 @@ export async function apiFetch(endpoint, options = {}) {
   });
 
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && token && !endpoint.startsWith('/auth/login')) {
+    // Session expired or invalidated (e.g. server restarted): sign in again.
+    localStorage.removeItem('agam_mustika_staff_token');
+    localStorage.removeItem('agam_mustika_staff_user');
+    if (window.location.pathname.startsWith('/staff') && window.location.pathname !== '/staff/login') {
+      window.location.assign('/staff/login');
+    }
+  }
   if (!response.ok) {
     throw new Error(data.message || `Request failed (${response.status})`);
   }
