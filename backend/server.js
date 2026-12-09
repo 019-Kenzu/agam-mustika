@@ -23,6 +23,8 @@ const pool = mysql.createPool({
   database: process.env.DB_NAME || process.env.MYSQLDATABASE,
   waitForConnections: true,
   connectionLimit: 10,
+  // Railway MySQL uses caching_sha2_password; connection stays on the private network.
+  allowPublicKeyRetrieval: true,
 });
 
 // Create the tables this API uses if they do not exist yet.
@@ -125,8 +127,9 @@ app.post('/api/orders', async (req, res) => {
   }
 
   const orderId = generateOrderId();
-  const conn = await pool.getConnection();
+  let conn;
   try {
+    conn = await pool.getConnection();
     await conn.beginTransaction();
 
     await conn.query(
@@ -166,10 +169,10 @@ app.post('/api/orders', async (req, res) => {
       status: ORDER_STATUS_KEYS[0],
     });
   } catch (err) {
-    await conn.rollback();
+    if (conn) await conn.rollback().catch(() => {});
     res.status(500).json({ message: err.message });
   } finally {
-    conn.release();
+    if (conn) conn.release();
   }
 });
 
