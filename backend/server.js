@@ -23,6 +23,8 @@ const pool = mysql.createPool({
   database: process.env.DB_NAME || process.env.MYSQLDATABASE,
   waitForConnections: true,
   connectionLimit: 10,
+  // Railway MySQL uses caching_sha2_password; connection stays on the private network.
+  allowPublicKeyRetrieval: true,
 });
 
 // Create the tables this API uses if they do not exist yet.
