@@ -1,6 +1,7 @@
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
+import multer from 'multer';
 import mysql from 'mysql2/promise';
 
 dotenv.config();
@@ -27,6 +28,11 @@ const pool = mysql.createPool({
   allowPublicKeyRetrieval: true,
 });
 
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
+
 // Create the tables this API uses if they do not exist yet.
 async function ensureSchema() {
   await pool.query(`CREATE TABLE IF NOT EXISTS orders (
@@ -50,6 +56,12 @@ async function ensureSchema() {
     selected_option VARCHAR(255),
     note TEXT,
     INDEX idx_order_items_order (order_id)
+  )`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS payment_proofs (
+    order_id VARCHAR(50) PRIMARY KEY,
+    mime_type VARCHAR(100) NOT NULL,
+    data MEDIUMBLOB NOT NULL,
+    uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
   )`);
 }
 
@@ -292,6 +304,60 @@ app.get('/api/payments/:transactionId/status', async (req, res) => {
       transactionId,
       status: rows[0].payment_status,
     });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// Customer uploads a QRIS payment proof image
+app.post('/api/payments/:orderId/proof', (req, res) => {
+  upload.single('proof')(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      const tooBig = uploadErr.code === 'LIMIT_FILE_SIZE';
+      return res
+        .status(tooBig ? 413 : 400)
+        .json({ message: tooBig ? 'File is too large (max 5 MB)' : uploadErr.message });
+    }
+    const { orderId } = req.params;
+    const file = req.file;
+    if (!file) return res.status(400).json({ message: 'Proof image is required' });
+    if (!/^image\//.test(file.mimetype)) {
+      return res.status(400).json({ message: 'Proof must be an image' });
+    }
+    try {
+      const [orders] = await pool.query('SELECT order_id FROM orders WHERE order_id = ?', [orderId]);
+      if (orders.length === 0) return res.status(404).json({ message: 'Order not found' });
+
+      await pool.query(
+        `INSERT INTO payment_proofs (order_id, mime_type, data) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE mime_type = VALUES(mime_type), data = VALUES(data), uploaded_at = CURRENT_TIMESTAMP`,
+        [orderId, file.mimetype, file.buffer]
+      );
+      await pool.query(
+        "UPDATE orders SET payment_status = 'WAITING_CONFIRMATION' WHERE order_id = ?",
+        [orderId]
+      );
+      res.json({
+        orderId,
+        status: 'WAITING_CONFIRMATION',
+        paymentProof: `/api/payments/${encodeURIComponent(orderId)}/proof`,
+        uploadedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      res.status(500).json({ message: err.message });
+    }
+  });
+});
+
+// Serve a stored payment proof image
+app.get('/api/payments/:orderId/proof', async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT mime_type, data FROM payment_proofs WHERE order_id = ?',
+      [req.params.orderId]
+    );
+    if (rows.length === 0) return res.status(404).json({ message: 'No proof uploaded' });
+    res.type(rows[0].mime_type).send(rows[0].data);
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
