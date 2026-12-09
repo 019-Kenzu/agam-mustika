@@ -125,8 +125,9 @@ app.post('/api/orders', async (req, res) => {
   }
 
   const orderId = generateOrderId();
-  const conn = await pool.getConnection();
+  let conn;
   try {
+    conn = await pool.getConnection();
     await conn.beginTransaction();
 
     await conn.query(
@@ -166,10 +167,10 @@ app.post('/api/orders', async (req, res) => {
       status: ORDER_STATUS_KEYS[0],
     });
   } catch (err) {
-    await conn.rollback();
+    if (conn) await conn.rollback().catch(() => {});
     res.status(500).json({ message: err.message });
   } finally {
-    conn.release();
+    if (conn) conn.release();
   }
 });
 
