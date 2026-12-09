@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -57,6 +58,11 @@ async function ensureSchema() {
     note TEXT,
     INDEX idx_order_items_order (order_id)
   )`);
+  await pool
+    .query('ALTER TABLE orders ADD COLUMN confirmed_by_name VARCHAR(150) NULL')
+    .catch((err) => {
+      if (err.code !== 'ER_DUP_FIELDNAME') throw err;
+    });
   await pool.query(`CREATE TABLE IF NOT EXISTS payment_proofs (
     order_id VARCHAR(50) PRIMARY KEY,
     mime_type VARCHAR(100) NOT NULL,
@@ -102,6 +108,42 @@ const DEFAULT_STAFF = [
   { id: 4, username: 'waiter', name: 'Waiter Agam Mustika', role: 'waiter', password: process.env.STAFF_PASSWORD || 'agammustika' },
 ];
 
+const TOKEN_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+
+function signToken(user) {
+  const payload = Buffer.from(JSON.stringify({ ...user, exp: Date.now() + TOKEN_TTL_MS })).toString('base64url');
+  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(token) {
+  const [payload, sig] = String(token || '').split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest();
+  const given = Buffer.from(sig, 'base64url');
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return null;
+  try {
+    const { exp, ...user } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return exp > Date.now() ? user : null;
+  } catch {
+    return null;
+  }
+}
+
+function requireStaff(...roles) {
+  return (req, res, next) => {
+    const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+    const user = verifyToken(token);
+    if (!user) return res.status(401).json({ message: 'Unauthorized' });
+    if (roles.length && !roles.includes(user.role)) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+    req.user = user;
+    next();
+  };
+}
+
 app.post('/api/auth/login', async (req, res) => {
   const { username, password } = req.body || {};
   const matched = DEFAULT_STAFF.find(
@@ -113,23 +155,79 @@ app.post('/api/auth/login', async (req, res) => {
   }
 
   const user = { id: matched.id, username: matched.username, name: matched.name, role: matched.role };
-  const token = Buffer.from(JSON.stringify(user)).toString('base64');
-  res.json({ token, user });
+  res.json({ token: signToken(user), user });
 });
 
-app.get('/api/auth/me', (req, res) => {
-  const authHeader = req.headers.authorization || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-  if (!token) {
-    return res.status(401).json({ message: 'Unauthorized' });
-  }
+app.get('/api/auth/me', requireStaff(), (req, res) => {
+  res.json({ user: req.user });
+});
+
+// Cashier: orders and payments
+async function listOrders({ paymentStatus } = {}) {
+  const statuses = paymentStatus ? String(paymentStatus).split(',') : null;
+  const [orders] = await pool.query(
+    `SELECT o.*, (p.order_id IS NOT NULL) AS has_proof
+     FROM orders o LEFT JOIN payment_proofs p ON p.order_id = o.order_id
+     ${statuses ? 'WHERE o.payment_status IN (?)' : ''}
+     ORDER BY o.created_at DESC LIMIT 200`,
+    statuses ? [statuses] : []
+  );
+  if (orders.length === 0) return [];
+  const [items] = await pool.query('SELECT * FROM order_items WHERE order_id IN (?)', [
+    orders.map((o) => o.order_id),
+  ]);
+  return orders.map((o) => ({
+    id: o.order_id,
+    order_code: o.order_id,
+    table_number: o.table_number,
+    total_price: o.total,
+    payment_status: o.payment_status,
+    status_index: o.status_index,
+    payment_proof: o.has_proof ? `/api/payments/${encodeURIComponent(o.order_id)}/proof` : null,
+    confirmed_by_name: o.confirmed_by_name,
+    created_at: o.created_at,
+    items: items
+      .filter((i) => i.order_id === o.order_id)
+      .map((i) => ({ id: i.id, menu_name: i.product_name, price: i.price, quantity: i.quantity })),
+  }));
+}
+
+app.get('/api/orders', requireStaff(), async (req, res) => {
   try {
-    const user = JSON.parse(Buffer.from(token, 'base64').toString('utf8'));
-    res.json({ user });
-  } catch {
-    res.status(401).json({ message: 'Invalid token' });
+    res.json(await listOrders({ paymentStatus: req.query.payment_status }));
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 });
+
+app.get('/api/payments', requireStaff('cashier', 'admin'), async (_req, res) => {
+  try {
+    res.json(await listOrders());
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+function decidePayment(paymentStatus, statusIndex) {
+  return async (req, res) => {
+    try {
+      const [result] = await pool.query(
+        `UPDATE orders SET payment_status = ?, status_index = ?, confirmed_by_name = ?
+         WHERE order_id = ? AND payment_status = 'WAITING_CONFIRMATION'`,
+        [paymentStatus, statusIndex, req.user.name, req.params.orderId]
+      );
+      if (result.affectedRows === 0) {
+        return res.status(409).json({ message: 'Order is not waiting for confirmation' });
+      }
+      res.json({ orderId: req.params.orderId, paymentStatus });
+    } catch (err) {
+      res.status(500).json({ message: err.message });
+    }
+  };
+}
+
+app.patch('/api/payments/:orderId/approve', requireStaff('cashier', 'admin'), decidePayment('PAID', 1));
+app.patch('/api/payments/:orderId/reject', requireStaff('cashier', 'admin'), decidePayment('REJECTED', 0));
 
 // Create new order
 app.post('/api/orders', async (req, res) => {
