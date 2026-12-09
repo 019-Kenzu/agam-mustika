@@ -1,12 +1,14 @@
-import { LogOut, Menu, X } from 'lucide-react';
+import { Bell, LogOut, Menu, X } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { enableSound, useSoundReady } from '../../utils/sound';
 
 export default function StaffLayout({ title, subtitle, navItems = [], activeTab, onTabChange, children }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const soundReady = useSoundReady();
 
   const handleLogout = () => {
     logout();
@@ -112,6 +114,17 @@ export default function StaffLayout({ title, subtitle, navItems = [], activeTab,
             </span>
           </div>
         </header>
+
+        {!soundReady && (
+          <button
+            type="button"
+            onClick={enableSound}
+            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold bg-[#F04438] text-white cursor-pointer"
+          >
+            <Bell className="w-4 h-4" />
+            Suara notifikasi mati. Klik di sini untuk mengaktifkan.
+          </button>
+        )}
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">{children}</main>
       </div>
