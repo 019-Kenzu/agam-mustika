@@ -32,6 +32,8 @@ export default function CashierDashboard() {
 
   useEffect(() => {
     loadData();
+    // The API has no realtime channel, so poll for new payment proofs.
+    const poll = setInterval(loadData, 8000);
     const socket = getSocket();
     const refresh = () => loadData();
     const onNewPayment = () => {
@@ -42,6 +44,7 @@ export default function CashierDashboard() {
     socket.on('payment:approved', refresh);
     socket.on('payment:rejected', refresh);
     return () => {
+      clearInterval(poll);
       socket.off('payment:submitted', onNewPayment);
       socket.off('payment:approved', refresh);
       socket.off('payment:rejected', refresh);
